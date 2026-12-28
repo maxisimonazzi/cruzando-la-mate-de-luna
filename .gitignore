@@ -1,0 +1,14 @@
+*.code-workspace
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+dist/
+*.log
+node_modules/
+.env
+.env.*
+test-results/
+playwright-report/
+/docs/privado/
+INFORME*.md

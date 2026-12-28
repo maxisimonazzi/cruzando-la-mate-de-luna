@@ -1,0 +1,102 @@
+name: Cruzando la Mate de Luna
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: Publicar en Pages después de las pruebas (solo desde main)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mate-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && !inputs.publicar && 'manual' || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Probar el juego y preparar la web
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+      PUBLICAR: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publicar)) }}
+    outputs:
+      hashes: ${{ steps.web.outputs.hashes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Revisar sintaxis y probar cruces, campaña y guardado
+        run: |
+          for file in src/*.js scripts/*.cjs test/*.cjs; do node --check "$file"; done
+          node test/pruebas.cjs
+      - name: Preparar y verificar el sitio estático
+        run: |
+          node scripts/preparar.cjs "$SITE"
+          node test/publicacion.cjs "$SITE"
+      - name: Registrar la versión de cada archivo
+        id: web
+        if: env.PUBLICAR == 'true'
+        working-directory: dist
+        run: |
+          {
+            echo 'hashes<<FIN'
+            sha256sum *
+            echo FIN
+          } >> "$GITHUB_OUTPUT"
+      - name: Subir solo el sitio verificado
+        if: env.PUBLICAR == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist
+
+  deploy:
+    name: Publicar y comprobar GitHub Pages
+    needs: verify
+    if: github.ref == 'refs/heads/main' && needs.verify.outputs.hashes != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Publicar la web aprobada
+        id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Comparar la URL pública con los archivos probados
+        shell: bash
+        env:
+          SITE: ${{ steps.pages.outputs.page_url }}
+          HASHES: ${{ needs.verify.outputs.hashes }}
+        run: |
+          cd "$RUNNER_TEMP"
+          # Pages puede tardar unos segundos en servir la nueva versión.
+          while read -r hash file; do
+            [[ "$file" =~ ^[a-zA-Z0-9_-]+(\.[a-z]+)?$ ]] || exit 1
+            path="$file"
+            if [[ "$file" == index.html ]]; then path=''; fi
+            for attempt in {1..10}; do
+              if curl -fsSL --max-time 12 "${SITE%/}/$path?build=$GITHUB_SHA" -o "$file" &&
+                 printf '%s  %s\n' "$hash" "$file" | sha256sum --check --status; then
+                break
+              fi
+              if [[ "$attempt" == 10 ]]; then
+                echo "::error::Pages no sirve la versión verificada de $file"
+                exit 1
+              fi
+              sleep 5
+            done
+          done <<< "$HASHES"
+          echo "### [Jugar a Cruzando la Mate de Luna]($SITE) · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
