@@ -11,4 +11,5 @@ node_modules/
 test-results/
 playwright-report/
 /docs/privado/
+/assets/difusion/*.mp4
 INFORME*.md

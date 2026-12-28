@@ -34,6 +34,10 @@ platabanda y apuntá a una flecha amarilla. Ojo con la achilata, que se derrite.
   </tr>
 </table>
 
+## Adelanto
+
+https://github.com/user-attachments/assets/74c7fb3f-c8f6-456c-aa58-a95dd3231fc7
+
 ### Jugar
 
 Movete con las **flechas** o **WASD** y avanzá los diálogos con **Enter**.
