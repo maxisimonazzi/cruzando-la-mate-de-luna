@@ -1,7 +1,7 @@
 'use strict';
 // Ejercita las entradas y la persistencia reales en memoria, sin abrir el navegador.
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
-const sources=['arte','cruce','historia','juego'].map(f=>fs.readFileSync(path.join(__dirname,'../src',f+'.js'),'utf8')).join('\n');
+const sources=['arte','cruce','historia','partida','juego'].map(f=>fs.readFileSync(path.join(__dirname,'../src',f+'.js'),'utf8')).join('\n');
 function session(store=new Map()){
  const localStorage={setItem:(key,v)=>store.set(key,v),getItem:key=>store.get(key)??null,removeItem:key=>store.delete(key)};
  const stub={addEventListener(){},getContext:()=>({})};
@@ -21,6 +21,76 @@ function session(store=new Map()){
  function finishTestDelivery(){board.col=10;board.row=0;board.deliver();tickN(1)}
  `);
  return run
+}
+// Desde la platabanda hay un hueco para llegar al puesto del medio sin esperar.
+function midCrossing(){
+ const save={food:0,cleared:0,done:0,rule:'normal',safe:4,spawn:10,misses:1,health:11,totalHits:1,eaten:1};
+ return new Map([['mate-luna-1',JSON.stringify(save)]])
+}
+function deliverFromMedian(run){
+ run("pressTest('Enter');pressTest('Enter');tickN(24)");
+ run("for(let i=0;i<4;i++){pressTest('ArrowUp');tickN(15)}");
+ assert.equal(run('mode'),'delivered')
+}
+{
+ const store=midCrossing();
+ deliverFromMedian(session(store));
+ const resumed=session(store);
+ resumed("pressTest('Enter')");
+ assert.deepEqual(Array.from(resumed('[board.row,board.col,board.health,board.misses]')),[8,10,12,0],
+  'La próxima caja sale de casa con la docena completa');
+ assert.deepEqual(Array.from(resumed('[board.done,points,totalHits,eaten]')),[4,225,1,1])
+}
+{
+ const store=midCrossing(),old=session(store);
+ old("pressTest('Enter');pressTest('Enter');tickN(24)");
+ deliverFromMedian(session(store));
+ old("pressTest('Escape')");
+ const resumed=session(store);
+ resumed("pressTest('Enter')");
+ assert.equal(resumed('points'),225,'Pausar otra pestaña no debe deshacer la entrega');
+ assert.equal(old('mode'),'title');
+ old("pressTest('Enter')");
+ assert.equal(old('points'),225,'Continuar recupera la partida más reciente')
+}
+{
+ const store=midCrossing(),old=session(store);
+ old("pressTest('ArrowDown');pressTest('Enter');pressTest('ArrowDown')");
+ assert.equal(old('mode'),'confirm');
+ deliverFromMedian(session(store));
+ old("pressTest('Enter')");
+ assert.equal(old('mode'),'title','Una confirmación anterior no borra otra partida');
+ old("pressTest('Enter')");
+ assert.equal(old('points'),225)
+}
+{
+ const store=new Map(),old=session(store);
+ session(store)('launch(4);cleared=15;points=7100;finishFood();nextStory()');
+ old('launch(4);cleared=15;points=5000;finishFood();nextStory()');
+ assert.equal(session(store)('records.normal'),7100,'Una pestaña abierta antes del récord debe respetarlo');
+ assert.equal(old('newBest'),false)
+}
+{
+ const store=midCrossing();
+ store.get=()=>{throw Error('Almacenamiento inaccesible')};
+ const run=session(store);
+ run('launch(1);pause();command(3);command(0)');
+ assert.equal(run('board.food'),1,'El progreso en memoria sigue disponible sin almacenamiento');
+ delete store.get;
+ assert.equal(session(store)("pressTest('Enter');board.food"),0,'Si falla la lectura se conserva la partida local')
+}
+{
+ const last={food:4,cleared:15,done:31,points:7100,rule:'normal'};
+ const store=new Map([['mate-luna-1',JSON.stringify(last)]]);
+ store.set=()=>{throw Error('Sin espacio')};
+ const run=session(store);
+ run("pressTest('Enter');nextStory();nextStory()");
+ assert.equal(run('mode'),'credits');
+ assert.equal(session(store)("pressTest('Enter');points"),7100,'Si falla el récord se puede retomar el final');
+ delete store.set;
+ run("goHome();pressTest('Enter');nextStory();nextStory()");
+ assert.equal(session(store)('records.normal'),7100,'Continuar vuelve a intentar el guardado');
+ assert.equal(store.has('mate-luna-1'),false)
 }
 for(const exit of ['reload','menu']){
  const store=new Map();let run=session(store);

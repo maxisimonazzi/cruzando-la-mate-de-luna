@@ -2,8 +2,9 @@
 // Solo prepara archivos locales. Ejemplo con dominio propio:
 // node scripts/preparar.cjs https://ejemplo.org/juegos/mate/
 const fs=require('node:fs'),path=require('node:path');
+const {createHash}=require('node:crypto');
 const root=path.resolve(__dirname,'..');
-const scripts=['arte','escenarios','cruce','cine','historia','sonido','juego','movil'].map(n=>n+'.js');
+const scripts=['arte','escenarios','cruce','cine','historia','sonido','partida','juego','movil'].map(n=>n+'.js');
 const sources=['index.html','src/estilo.css',...scripts.map(f=>'src/'+f),'images/portada.png','images/icono.png','LICENSE'];
 // La web y el HTML portátil conservan las rutas planas de las versiones anteriores.
 const sourceByName=new Map(sources.map(file=>[path.basename(file),file]));
@@ -37,9 +38,21 @@ function webHtml(base){
   .replace('</head>','<link rel="canonical" href="'+url.href+'">\n<meta property="og:url" content="'+url.href+'">\n<meta name="twitter:image" content="'+cover+'">\n</head>')
 }
 function portable(){
+ const hashes={script:[],style:[]};
+ function inline(tag,file){
+  // El navegador normaliza los saltos de línea antes de comprobar el contenido.
+  const code='\n'+read(file).toString('utf8').replace(/\r\n?/g,'\n')+'\n';
+  const digest=createHash('sha256').update(code).digest('base64');
+  hashes[tag].push("'sha256-"+digest+"'");
+  return '<'+tag+'>'+code+'</'+tag+'>'
+ }
  let html=webHtml().replace('<link rel="license" href="LICENSE">','<!--\n'+license+'\n-->')
- .replace('<link rel="stylesheet" href="estilo.css">',()=>'<style>\n'+read('estilo.css')+'\n</style>');
- for(const f of scripts)html=html.replace('<script src="'+f+'"></script>',()=>'<script>\n'+read(f)+'\n</script>');
+ .replace('<link rel="stylesheet" href="estilo.css">',()=>inline('style','estilo.css'));
+ for(const f of scripts)html=html.replace('<script src="'+f+'"></script>',()=>inline('script',f));
+ for(const tag of ['style','script']){
+  html=html.replace(tag+"-src 'self'",tag+'-src '+hashes[tag].join(' '))
+ }
+ html=html.replace("img-src 'self'","img-src data:");
  for(const f of ['icono.png','portada.png'])html=html.replaceAll('"'+f+'"','"data:image/png;base64,'+read(f).toString('base64')+'"');
  if(/<script src|<link rel="stylesheet"/.test(html))throw Error('Faltan recursos integrados');
  return html

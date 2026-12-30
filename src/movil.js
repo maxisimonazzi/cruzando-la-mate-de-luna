@@ -11,7 +11,7 @@ function syncMobile(){
  const tag=mode==='dialog'?sceneTag():'';
  const view=tag==='botón'?'cine':mode;
  const key=[view,stage,food,page,tag,mode==='dialog'?story[page][2]:'',
-  trial?.rule,trial?.dish,trial?.level,sound,music,effects,difficulty.id,saved?.done,
+  trial?.rule,trial?.dish,trial?.level,sound,music,effects,difficulty.id,gameStore.saved?.done,saveNotice,
   mode==='credits'?Math.min(5,floor(age/2.3))+'-'+(age>5.8):'',
   mode==='play'?board.msgTime>0?board.message:board.done:''].join('|');
  if(lastPanel!==key){
@@ -57,9 +57,11 @@ function buildPanel(view){
   btn('Ⅱ  Pausa',pause,'small',bar)
  }
  if(view==='title'){
+  const saved=gameStore.saved;
   const rule=saved?difficultyFor(saved.rule):difficulty;
   const bar=audio();
   add('strong',rule.name+(records[rule.id]?' · '+records[rule.id]+' pts':''),'',bar);
+  if(saveNotice)info(saveNotice);
   if(saved)choose('Continuar · Nivel '+(countBits(saved.cleared)+1),0,true);
   choose(saved?'Nueva partida':'Jugar',saved?1:0,!saved);
   choose('Probar niveles',saved?2:1);
@@ -137,13 +139,17 @@ function buildPanel(view){
   if(trial){choose('Cambiar nivel',1);choose('Repetir',2)}
   choose('Música · '+(sound&&music?'Sí':'No'),trial?3:1);
   choose('Efectos · '+(sound&&effects?'Sí':'No'),trial?4:2);
-  if(!trial)choose('Ir al inicio',3)
+  if(!trial){
+   if(gameStore.temporary)info(temporaryNotice);
+   choose('Ir al inicio',3)
+  }
  }else if(view==='result'){
   head('Prueba completa');info(trialSummary());
   info('Cruces '+clockText(seconds)+' · Total '+clockText(trial.elapsed)+' · '+totalHits+' golpes');
   choose('Cambiar nivel',0,true);choose('Repetir',1);choose('Ir al inicio',2)
  }else if(view==='credits'){
   head(grade(points));info(runRule.name+' · '+points+' pts · '+totalHits+' golpes');
+  if(gameStore.temporary)info(pendingNotice);
   info('Mejor racha de entregas sin golpes · '+longest);
   if(age>=11.5)btn('Volver al inicio',goHome,'primary')
  }

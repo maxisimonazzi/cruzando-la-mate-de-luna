@@ -1,17 +1,15 @@
 'use strict';
 const reader=document.querySelector('#reader');
-const keySave='mate-luna-1';
 let mode='title',age=0,focus=0,point={x:-1,y:-1},buttons=[],transition=0;
-let story=[],page=0,nextStory=null,pausedFrom,pausedAge,pausedFocus,board,held='',queued='',repeat=0,grace=0;
-let food=0,cleared=0,stage=0,points=0,totalHits=0,seconds=0;
-let audioCtx,mixer,sound=true,music=true,effects=true,eaten=0,revealed=false;
-function read(key){try{return JSON.parse(localStorage.getItem(key))}catch{return null}}
-function write(key,value){try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,JSON.stringify(value))}catch{}}
-const scoreOf=value=>Number.isInteger(value)&&value>=0&&value<=7250?value:0;
-const natural=value=>Number.isSafeInteger(value)&&value>=0?value:0;
-let difficulty=difficultyFor(read('mate-difficulty')),runRule=difficulty;
-const record=scoreOf(read('mate-record')); // Marca histórica, sin modo conocido.
-const records=Object.fromEntries(difficulties.map(d=>[d.id,scoreOf(read('mate-best-'+d.id))]));
+let story=[],page=0,nextStory=null,paused,board,held='',queued='',repeat=0,grace=0;
+let food=0,cleared=0,stage=0,points=0,totalHits=0,seconds=0,eaten=0;
+let audioCtx,mixer,revealed=false,trial=null;
+const temporaryNotice='Progreso temporal. No cierres esta pestaña.';
+const pendingNotice='Final sin guardar. Reintentá con Continuar.';
+let saveNotice=gameStore.temporary?temporaryNotice:'';
+let {difficulty,sound,music,effects}=gameStore.preferences();
+let runRule=difficulty;
+const {record,records}=gameStore;
 let streak=0,longest=0,newBest=false;
 function grade(n){
  if(n===7250)return 'Leyenda de la Mate de Luna';
@@ -20,36 +18,25 @@ function grade(n){
  if(n>=5000)return 'Llegaste de casualidad';
  return 'Repulgue comió de lo lindo'
 }
-function readSave(){
- const a=read(keySave);
- if(!a||![a.cleared,a.food,a.done].every(Number.isInteger)||
-    a.cleared<0||a.cleared>=31||a.food< -1||a.food>4||a.done<0||a.done>31||
-    (a.food>=0&&(a.cleared&(1<<a.food))))return null;
- const bonus=a.done===31&&(a.food===0||a.food===2)&&a.bonus===true;
- const safe=a.safe===4&&Number.isInteger(a.spawn)&&a.spawn>=0&&a.spawn<=20;
- const chain=Math.min(25,natural(a.streak));
- return {food:a.food,cleared:a.cleared,done:a.done,points:scoreOf(a.points),
-  seconds:Number.isFinite(a.seconds)&&a.seconds>=0?a.seconds:0,
-  totalHits:natural(a.totalHits),misses:natural(a.misses),eaten:natural(a.eaten),
-  health:Number.isInteger(a.health)&&a.health>0&&a.health<=12?a.health:12,
-  safe:safe?4:8,spawn:safe?a.spawn:10,bonus,bonusWon:bonus&&a.bonusWon===true,
-  rule:difficulties.find(d=>d.id===a.rule)?.id||difficulty.id,
-  streak:chain,longest:Math.min(25,Math.max(chain,natural(a.longest)))}
+const changedElsewhere='La partida cambió en otra pestaña.';
+function saveCampaign(value){
+ if(gameStore.save(value))return true;
+ showTitle(changedElsewhere);
+ return false
 }
-let saved=readSave(),trial=null;
-sound=read('mate-audio')!==false;
-music=read('mate-music')!==false;effects=read('mate-fx')!==false;
 function checkpoint(active=true){
- if(trial)return;
+ if(trial)return true;
  const g=active?board:null;
  const bonus=!!g?.bonus;
- saved={version:2,rule:runRule.id,food:active?food:-1,cleared,done:bonus?31:g?.done||0,
+ // La animación muestra la caja entregada. Al continuar ya toca salir con otra.
+ const crossing=g?.complete?null:g;
+ return saveCampaign({version:2,rule:runRule.id,food:active?food:-1,cleared,done:bonus?31:g?.done||0,
   points,seconds,totalHits,eaten,streak,longest,bonus,bonusWon:bonus&&g.complete,
-  misses:g?.misses||0,health:g?.health??12,safe:g?.safe??8,spawn:g?.spawn??10};
- write(keySave,saved)
+  misses:crossing?.misses??0,health:crossing?.health??12,safe:crossing?.safe??8,spawn:crossing?.spawn??10})
 }
 function saveCrossing(){
- if(mode==='play'||(mode==='pause'&&pausedFrom==='play'))checkpoint()
+ if(mode==='play'||(mode==='pause'&&paused.mode==='play'))return checkpoint();
+ return true
 }
 function unlock(){
  if(!sound||!window.AudioContext)return;
@@ -88,18 +75,30 @@ function toggleSound(which='all'){
   if(which==='effects')effects=!(sound&&effects);
   if(!sound)sound=true
  }
- write('mate-audio',sound);write('mate-music',music);write('mate-fx',effects);
+ gameStore.saveAudio(sound,music,effects);
  unlock();if(mixer)mixer.sync(audioState());fx('yes')
 }
 const pressed=new Set();
 const touchMedia=window.matchMedia?.('(pointer:coarse), (max-width:700px)');
+const portraitMedia=window.matchMedia?.('(orientation:portrait)');
 const touchUI=()=>!!touchMedia?.matches;
-const portraitUI=()=>touchUI()&&window.innerHeight>window.innerWidth;
+const portraitUI=()=>touchUI()&&portraitMedia.matches;
 function clearKeys(){held=queued='';pressed.clear();pointers.clear()}
 function change(name,wipe=true){
  mode=name;age=0;focus=0;buttons=[];clearKeys();repeat=0;point.x=-1;
  if(wipe)transition=.27;
- reader.textContent=({title:'Cruzando la Mate de Luna. Modo '+difficulty.name,options:'Opciones de dificultad. Modo '+difficulty.name,practice:'Probar niveles',result:'Prueba terminada',choose:'Elegí una comida',intro:hints[board?.food],play:'Cruzá hasta un puesto con flecha',dialog:story[page]?.[2],pause:'Pausa',credits:'Fin',help:'Cómo jugar'})[name]||''
+ announceScreen()
+}
+function announceScreen(){
+ reader.textContent=({
+  title:saveNotice||'Cruzando la Mate de Luna. Modo '+difficulty.name,
+  options:'Opciones de dificultad. Modo '+difficulty.name,
+  practice:'Probar niveles',result:'Prueba terminada',choose:'Elegí una comida',
+  confirm:'¿Empezar de nuevo? Se va a borrar la partida guardada.',
+  intro:hints[board?.food],play:'Cruzá hasta un puesto con flecha',
+  dialog:story[page]?.[2]||'La abuela aprieta el botón del semáforo.',
+  delivered:'Entrega completada',pause:'Pausa',credits:gameStore.temporary?pendingNotice:'Fin',help:'Cómo jugar'
+ })[mode]||''
 }
 function sceneTag(){return story[page]?.[0]}
 function lineAge(){return age-(textDelays[sceneTag()]||0)}
@@ -125,7 +124,7 @@ function cut(scenes,after){
 }
 function turnPage(){
  if(page+1>=story.length){nextStory();return}
- page++;age=0;revealed=false;reader.textContent=story[page][2]||'La abuela aprieta el botón del semáforo.';
+ page++;age=0;revealed=false;announceScreen();
  if(!textDelays[sceneTag()]&&!['botón','fideo'].includes(sceneTag()))fx('talk')
 }
 function selectMenu(){
@@ -134,12 +133,14 @@ function selectMenu(){
  focus=foods.slice(0,5).findIndex((_,i)=>!(cleared&(1<<i)))
 }
 function newGame(){
+ if(!saveCampaign(null))return;
  runRule=difficulty;streak=longest=0;newBest=false;
- eaten=food=cleared=stage=points=totalHits=seconds=0;board=null;saved=null;write(keySave,null);
+ eaten=food=cleared=stage=points=totalHits=seconds=0;board=null;
  cut(prologue,selectMenu)
 }
 function continueGame(){
- const state=saved;
+ if(!gameStore.isCurrent())return showTitle(changedElsewhere);
+ const state=gameStore.saved;
  ({food,cleared,points,totalHits,seconds,eaten,streak,longest}=state);
  runRule=difficultyFor(state.rule);stage=countBits(cleared);newBest=false;
  if(food===-1)selectMenu();
@@ -156,7 +157,7 @@ function startRound(n,done=0,resume=null){
   board.misses=resume.misses;board.health=resume.health;
   board.row=board.safe=resume.safe;board.col=board.spawn=resume.spawn
  }
- board.tick(0);checkpoint();
+ board.tick(0);if(!checkpoint())return;
  if(trial&&n<5)beginPlay();else change('intro')
 }
 function openPractice(){
@@ -189,12 +190,12 @@ function finishFood(){
  cleared|=1<<food;
  if(cleared===31){
   cut(ending,()=>{
-   newBest=points>records[runRule.id];
-   if(newBest){records[runRule.id]=points;write('mate-best-'+runRule.id,points)}
-   saved=null;write(keySave,null);
+   const result=gameStore.finish(runRule.id,points);
+   if(!result)return showTitle(changedElsewhere);
+   newBest=result.newBest;
    change('credits')
   })
- }else{checkpoint(false);selectMenu()}
+ }else if(checkpoint(false))selectMenu()
 }
 function beginPlay(){
  board.events.length=0;grace=.12;change('play')
@@ -205,18 +206,33 @@ function delivered(){
  else{board.next();change('play',false);grace=.2}
 }
 function pause(){
- if(mode==='pause'){mode=pausedFrom;age=pausedAge;held=queued='';focus=pausedFocus;buttons=[];transition=0;return}
+ if(mode==='pause'){
+  ({mode,age,focus}=paused);
+  clearKeys();buttons=[];transition=0;
+  announceScreen();
+  return
+ }
  if(!['play','intro','choose','dialog','delivered'].includes(mode))return;
- saveCrossing();pausedFrom=mode;pausedAge=age;pausedFocus=focus;change('pause',false)
+ if(!saveCrossing())return;
+ paused={mode,age,focus};
+ change('pause',false)
 }
-function goHome(){saveCrossing();trial=null;change('title');board=null;story=[];nextStory=null}
+function showTitle(notice=gameStore.temporary?temporaryNotice:''){
+ trial=null;board=null;story=[];nextStory=null;saveNotice=notice;
+ change('title')
+}
+function goHome(){if(saveCrossing())showTitle()}
 function cycle(dir){
- const max=mode==='title'?(saved?5:4):mode==='options'?difficulties.length+1:mode==='choose'?5:mode==='pause'?(trial?5:4):mode==='confirm'?2:mode==='practice'?5:mode==='result'?3:0;
+ const max={
+  title:gameStore.saved?5:4,options:difficulties.length+1,choose:5,
+  pause:trial?5:4,confirm:2,practice:5,result:3
+ }[mode];
  if(!max)return;
  do{focus=(focus+dir+max)%max}while(mode==='choose'&&(cleared&(1<<focus)));fx('tick')
 }
 function command(n=focus){
  if(mode==='title'){
+  const saved=gameStore.saved;
   if(saved&&n===0)continueGame();
   else if(n===(saved?1:0)){if(saved)change('confirm');else newGame()}
   else if(n===(saved?2:1))openPractice();
@@ -229,7 +245,7 @@ function command(n=focus){
  }else if(mode==='options'){
   if(difficulties[n]){
    difficulty=difficulties[n];
-   write('mate-difficulty',difficulty.id)
+   gameStore.saveDifficulty(difficulty.id)
   }
   goHome()
  }else if(mode==='help')goHome();
@@ -364,7 +380,7 @@ function button(label,x,y,w,i,small=false,act=()=>command(i),force=false){
  rect(left+3,y+3,w-6,h-9,selected?gold:navy);
  rect(left+4,y+3,w-8,2,selected?'#fff1ae':'#695583');
  const s=small?1:2;
- print(label,x,y+(small?8:8),s,selected?ink:white);
+ print(label,x,y+8,s,selected?ink:white);
  if(selected){
   const k=left+10+round(sin(t*6)*2);
   for(let a=0;a<5;a++)rect(k+a,y+floor(h/2)-5+a,1,9-2*a,ink)
@@ -381,6 +397,7 @@ function soundButton(x=475,y=7,sz=22){
 }
 function title(){
  cover();if(portraitUI())return;
+ const saved=gameStore.saved;
  let y=saved?172:189;
  box(204,y-21,104,17,ink,ink,2);
  print((saved?'SEGUIR ':'MODO ')+(saved?difficultyFor(saved.rule):difficulty).name,256,y-16,1,mint);
@@ -391,7 +408,8 @@ function title(){
  button('CÓMO JUGAR',256,y+58,164,saved?4:3,true);
  soundButton(481,6);
  const id=saved?.rule||difficulty.id;
- print(records[id]?'RÉCORD  '+records[id]+' PTS':record?'RÉCORD ANTERIOR  '+record+' PTS':touchUI()?'CRUCETA  +  A':'FLECHAS  +  ENTER',256,321,1,white,'center',2)
+ const footer=records[id]?'RÉCORD  '+records[id]+' PTS':record?'RÉCORD ANTERIOR  '+record+' PTS':touchUI()?'CRUCETA  +  A':'FLECHAS  +  ENTER';
+ print(saveNotice||footer,256,321,1,white,'center',2)
 }
 function optionsScreen(){
  cover();shade(.65);card(34,11,444,310,mint);
@@ -596,7 +614,8 @@ function drawPause(){
  button('MÚSICA   '+(sound&&music?'SÍ':'NO'),256,147,255,1);
  button('EFECTOS  '+(sound&&effects?'SÍ':'NO'),256,188,255,2);
  button('IR AL INICIO',256,229,255,3);
- print('RACHA  '+streak+'   ·   MEJOR RACHA  '+longest+'   ·   '+clockText(seconds),256,279,1,mint)
+ print('RACHA  '+streak+'   ·   MEJOR RACHA  '+longest+'   ·   '+clockText(seconds),256,279,1,mint);
+ if(gameStore.temporary)print(temporaryNotice,256,292,1,gold)
 }
 function credits(){
  drawFinalScene(age,true);
@@ -612,7 +631,8 @@ function credits(){
   box(13,164,212,51,navy,ink,3);print(grade(points),119,175,1,gold);
   print('MEJOR RACHA  '+longest,119,195,1,mint)
  }
- if(age>=11.5)print(touchUI()?'TOCÁ PARA VOLVER':'ENTER PARA VOLVER',256,302,1,gold)
+ if(gameStore.temporary)print(pendingNotice,256,293,1,coral);
+ if(age>=11.5)print(touchUI()?'TOCÁ PARA VOLVER':'ENTER PARA VOLVER',256,gameStore.temporary?306:302,1,gold)
  if(age<.52)shade(1-age/.52)
 }
 function draw(){
@@ -662,17 +682,27 @@ function update(dt){
   board.movement(...arrows[queued||held]);queued='';repeat=.24
  }
  board.tick(dt);
- for(const a of board.events){if(a==='hit'){clearKeys();totalHits++;eaten=board.eaten;checkpoint();reader.textContent=board.incident?'Una empanada sale volando y Repulgue se la come.':board.message}else if(a==='safe')checkpoint();fx(a)}
+ for(const a of board.events){
+  if(a==='hit'){
+   clearKeys();totalHits++;eaten=board.eaten;
+   reader.textContent=board.incident?'Una empanada sale volando y Repulgue se la come.':board.message
+  }
+  if((a==='hit'||a==='safe')&&!checkpoint())return;
+  fx(a)
+ }
  board.events.length=0;
- for(const car of board.cars){
-  const eta=board.entersIn(car);
-  if(!board.incident&&car.type==='moto'&&eta<=.7&&eta>.7-dt&&Math.abs(car.r-board.row)<=2)fx('motor')
+ if(!board.incident){
+  for(const car of board.cars){
+   if(car.type!=='moto'||Math.abs(car.r-board.row)>2)continue;
+   const eta=board.entersIn(car);
+   if(eta<=.7&&eta>.7-dt)fx('motor')
+  }
  }
  if(board.complete){
   board.award=board.bonus?500:Math.max(50,250-25*board.misses);
   if(!board.bonus){streak=board.misses?0:streak+1;longest=Math.max(longest,streak)}
   points+=board.award;board.misses=0;
-  checkpoint();change('delivered',false)
+  if(checkpoint())change('delivered',false)
  }
 }
 let prev=performance.now(),acc=0;
